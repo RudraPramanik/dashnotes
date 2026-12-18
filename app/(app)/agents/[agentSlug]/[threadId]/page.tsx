@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { use } from "react";
 import Link from "next/link";
 
+import { storedTextPart } from "@/lib/ai/stream-parts";
 import type { ChatMessage } from "@/lib/hooks/ai/use-chat-stream";
 import { useAgentStream } from "@/lib/hooks/ai/use-agent-stream";
 import { useMediaQuery } from "@/lib/hooks/use-media-query";
@@ -43,14 +44,21 @@ export default function AgentThreadPage({
   }, [belowLg, closeContextPanel, openContextPanel]);
 
   const initialMessages = useMemo((): ChatMessage[] => {
-    return stored.map((message) => ({
-      id: message.id,
-      role:
+    return stored.map((message) => {
+      const role =
         message.role === "assistant" || message.role === "system"
           ? message.role
-          : "user",
-      content: message.content,
-    }));
+          : "user";
+      return {
+        id: message.id,
+        role,
+        content: message.content,
+        parts:
+          role === "assistant"
+            ? [storedTextPart(message.id, message.content)]
+            : undefined,
+      };
+    });
   }, [stored]);
 
   if (agentSlug !== "workspace-assistant") {

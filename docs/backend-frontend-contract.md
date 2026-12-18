@@ -11,7 +11,7 @@ API surface the **Next.js client** uses or will integrate with. **OpenAPI `{API_
 | Class | What |
 |-------|------|
 | **Live** | Auth JSON + refresh + 401 circuit breaker; notes/files/notebooks/workspaces/me/members; `/ai/chat*`, `/ai/agent*`, `/ai/threads*`; `POST /ai/test-search`; `GET /health` |
-| **Deferred** | `indexing_status` / `indexed_at`; `GET /health/ai`; `POST /auth/switch-workspace`; automation SSE + queue APIs |
+| **Deferred** | `indexing_status` / `indexed_at`; `GET /health/ai`; `POST /auth/switch-workspace`; automation SSE + queue APIs; generative SSE part (`type: "ui"`) |
 
 ---
 
@@ -26,6 +26,7 @@ API surface the **Next.js client** uses or will integrate with. **OpenAPI `{API_
 | Note editor | **Tiptap from Phase 3** — OSS, no license cost |
 | Theming | **shadcn + `next-themes`** — dark default, class strategy |
 | AI health | **Deferred** `GET /health/ai` — 404 MUST NOT fail the shell; infer from `/ai/*` 503 |
+| Generative stream parts | **Deferred** until OpenAPI lists the SSE object below. Text, citations, tools, and approval keep using the frames in `docs/backendGuide.md` §5.2 and §5.4. |
 
 ---
 
@@ -232,6 +233,26 @@ All endpoints above must appear in `/openapi.json` for `pnpm api:types` regenera
 
 ---
 
+## Deferred — Generative SSE part (not in OpenAPI yet)
+
+Not live. Do not treat this as a field the API sends today. `docs/backendGuide.md` is unchanged. The client ignores a `ui` frame while this section stays deferred (`GENERATIVE_UI_PARTS_LIVE` in `lib/ai/stream-parts.ts` is `false`).
+
+Proposed frame, for the sibling API to add later:
+
+```json
+{ "type": "ui", "id": "c1", "name": "chart", "props": { "variant": "bar", "series": [{ "label": "Mar", "value": 3 }] } }
+```
+
+| name | props |
+|------|--------|
+| `card` | `title`, `body` |
+| `list` | `items` (strings) |
+| `graph` | `nodes` (`id`, `label`), `edges` (`from`, `to`) |
+| `chart` | `variant` of `bar` or `line`, `series` (`label`, `value`) |
+| `comparison_card` | `items` of at least two `{ label, body }` |
+
+When OpenAPI lists this object, move the section to Live and set the code gate to `true`. Until then a text-only stream stays valid, and the client must not scrape these props out of `token` content.
+
 ## Phase gate summary
 
 | Backend delivers | Frontend phase unblocked |
@@ -241,6 +262,7 @@ All endpoints above must appear in `/openapi.json` for `pnpm api:types` regenera
 | `GET /health/ai` | **Deferred** — Phase 2 AI indicator (optional 404 OK) |
 | Workspace switch | Future — swap `WorkspaceLabel` → `WorkspaceSwitcher` |
 | Automation SSE + queue | Set `AUTOMATION_ENABLED=true` |
+| Generative SSE `type: "ui"` | **Deferred** — renderer is ready; parts stay hidden until OpenAPI lists the payload |
 
 ---
 

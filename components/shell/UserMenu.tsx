@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { useAuthStore } from "@/lib/stores/auth-store";
@@ -15,6 +16,11 @@ export function UserMenu() {
   const router = useRouter();
   const role = useAuthStore((state) => state.role);
   const clearSession = useAuthStore((state) => state.clearSession);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   function handleSignOut(): void {
     clearSession();
@@ -25,7 +31,7 @@ export function UserMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="sm">
-          {role ?? "Account"}
+          {mounted ? (role ?? "Account") : "Account"}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

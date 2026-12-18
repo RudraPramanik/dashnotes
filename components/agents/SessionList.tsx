@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
@@ -44,7 +44,12 @@ export function SessionList({
   const queryClient = useQueryClient();
   const workspaceId = useAuthStore((state) => state.workspaceId);
   const { threads, isLoading, isError, isEmpty, refetch } = useThreads();
+  const [mounted, setMounted] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   function closeSheet(): void {
     onSheetOpenChange?.(false);
@@ -100,7 +105,7 @@ export function SessionList({
   }
 
   function renderBody(actionsAlwaysVisible: boolean): ReactNode {
-    if (isLoading) {
+    if (!mounted || isLoading) {
       return (
         <div className="space-y-2 p-3">
           <Skeleton className="h-6 w-full" />

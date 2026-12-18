@@ -16,6 +16,14 @@ import {
   readStringField,
 } from "@/lib/api/sse-parser";
 import type { ChatCitation } from "@/lib/api/types";
+import {
+  appendCitationCards,
+  appendToken,
+  applySseFrame,
+  emptyTextPart,
+  type MessagePart,
+} from "@/lib/ai/stream-parts";
+import { createTokenBatcher } from "@/lib/ai/token-batch";
 import { apiClient } from "@/lib/api/client";
 import { useStreamGuard } from "@/lib/hooks/use-stream-guard";
 import { queryKeys } from "@/lib/query-keys";
@@ -25,6 +33,7 @@ export type ChatMessage = {
   role: "user" | "assistant" | "system";
   content: string;
   id: string;
+  parts?: MessagePart[];
 };
 
 export type UseChatStreamResult = {
@@ -82,11 +91,33 @@ export function useChatStream(
         content: message,
         id: nextId(),
       };
+      const assistantId = nextId();
+      let content = "";
+      let parts: MessagePart[] = [emptyTextPart(`${assistantId}-text`)];
       const assistantMessage: ChatMessage = {
         role: "assistant",
         content: "",
-        id: nextId(),
+        id: assistantId,
+        parts,
       };
+
+      const publish = (): void => {
+        const snapshotContent = content;
+        const snapshotParts = parts;
+        setMessages((current) =>
+          current.map((entry) =>
+            entry.id === assistantId
+              ? { ...entry, content: snapshotContent, parts: snapshotParts }
+              : entry,
+          ),
+        );
+      };
+
+      const batch = createTokenBatcher((chunk) => {
+        content += chunk;
+        parts = appendToken(parts, chunk);
+        publish();
+      });
 
       setMessages((current) => [...current, userMessage, assistantMessage]);
       setIsStreaming(true);
@@ -116,23 +147,17 @@ export function useChatStream(
             continue;
           }
           if (payload.type === "token") {
-            const content = readStringField(payload, "content");
-            if (content) {
-              setMessages((current) => {
-                const next = [...current];
-                const last = next[next.length - 1];
-                if (last && last.role === "assistant") {
-                  next[next.length - 1] = {
-                    ...last,
-                    content: last.content + content,
-                  };
-                }
-                return next;
-              });
+            const tokenText = readStringField(payload, "content");
+            if (tokenText) {
+              batch.push(tokenText);
             }
           }
           if (payload.type === "metadata") {
-            setCitations(parseCitations(payload.citations));
+            batch.flushNow();
+            const nextCitations = parseCitations(payload.citations);
+            setCitations(nextCitations);
+            parts = appendCitationCards(parts, nextCitations);
+            publish();
             const nextThread = readStringField(payload, "thread_id");
             if (nextThread) {
               setThreadId(nextThread);
@@ -157,6 +182,18 @@ export function useChatStream(
               readStringField(payload, "message") ??
                 "Something went wrong. Please try again.",
             );
+          }
+          if (
+            payload.type !== "token" &&
+            payload.type !== "metadata" &&
+            payload.type !== "error"
+          ) {
+            batch.flushNow();
+            const nextParts = applySseFrame(parts, payload);
+            if (nextParts !== parts) {
+              parts = nextParts;
+              publish();
+            }
           }
         }
 
@@ -185,6 +222,7 @@ export function useChatStream(
         }
         setError("Something went wrong. Please try again.");
       } finally {
+        batch.flushNow();
         setIsStreaming(false);
       }
     },

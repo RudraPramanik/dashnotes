@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
+import { storedTextPart } from "@/lib/ai/stream-parts";
 import type { ChatMessage } from "@/lib/hooks/ai/use-chat-stream";
 import { AssistantMessage } from "@/components/chat/AssistantMessage";
 import { SystemMessage } from "@/components/chat/SystemMessage";
@@ -47,7 +48,9 @@ export function MessageList({ messages, isStreaming }: MessageListProps) {
           return (
             <AssistantMessage
               key={message.id}
-              content={message.content}
+              parts={
+                message.parts ?? [storedTextPart(message.id, message.content)]
+              }
               isStreaming={streamingHere}
             />
           );

@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["dom", "esnext"],
+    "jsx": "react-jsx",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "rootDir": "..",
+    "outDir": "../tmp-check",
+    "baseUrl": "..",
+    "paths": {
+      "@/*": ["*"]
+    }
+  },
+  "files": ["check-stream-parts.tsx"]
+}

@@ -15,6 +15,17 @@ import {
   parseSseStream,
   readStringField,
 } from "@/lib/api/sse-parser";
+import {
+  appendToken,
+  applySseFrame,
+  classifyToolEnd,
+  emptyTextPart,
+  storedTextPart,
+  toolResultText,
+  updateToolStatus,
+  type MessagePart,
+} from "@/lib/ai/stream-parts";
+import { createTokenBatcher } from "@/lib/ai/token-batch";
 import type { ChatMessage } from "@/lib/hooks/ai/use-chat-stream";
 import { useStreamGuard } from "@/lib/hooks/use-stream-guard";
 import { queryKeys } from "@/lib/query-keys";
@@ -229,11 +240,34 @@ export function useAgentStream(
         content: message,
         id: nextId(),
       };
+      const assistantId = nextId();
+      let content = "";
+      let parts: MessagePart[] = [emptyTextPart(`${assistantId}-text`)];
       const assistantMessage: ChatMessage = {
         role: "assistant",
         content: "",
-        id: nextId(),
+        id: assistantId,
+        parts,
       };
+
+      const publish = (): void => {
+        const snapshotContent = content;
+        const snapshotParts = parts;
+        setMessages((current) =>
+          current.map((entry) =>
+            entry.id === assistantId
+              ? { ...entry, content: snapshotContent, parts: snapshotParts }
+              : entry,
+          ),
+        );
+      };
+
+      const batch = createTokenBatcher((chunk) => {
+        content += chunk;
+        parts = appendToken(parts, chunk);
+        publish();
+      });
+
       setMessages((current) => [...current, userMessage, assistantMessage]);
       setIsStreaming(true);
       setError(null);
@@ -266,23 +300,14 @@ export function useAgentStream(
             continue;
           }
           if (payload.type === "token") {
-            const content = readStringField(payload, "content");
-            if (content) {
+            const tokenText = readStringField(payload, "content");
+            if (tokenText) {
               sawToken = true;
-              setMessages((current) => {
-                const next = [...current];
-                const last = next[next.length - 1];
-                if (last && last.role === "assistant") {
-                  next[next.length - 1] = {
-                    ...last,
-                    content: last.content + content,
-                  };
-                }
-                return next;
-              });
+              batch.push(tokenText);
             }
           }
           if (payload.type === "tool_start") {
+            batch.flushNow();
             const name = readStringField(payload, "tool") ?? "tool";
             stepRef.current += 1;
             const event: ToolEvent = {
@@ -292,54 +317,24 @@ export function useAgentStream(
               stepIndex: stepRef.current,
             };
             setToolEvents((current) => [...current, event]);
-            setMessages((current) => [
-              ...current.slice(0, -1),
-              {
-                role: "system",
-                content:
-                  name === "create_note"
-                    ? "Creating note…"
-                    : name === "update_note"
-                      ? "Updating note…"
-                      : `Running ${name.replaceAll("_", " ")}…`,
-                id: nextId(),
-              },
-              current[current.length - 1] ?? assistantMessage,
-            ]);
+            parts = applySseFrame(parts, payload);
+            publish();
           }
           if (payload.type === "tool_end") {
+            batch.flushNow();
             const name = readStringField(payload, "tool") ?? "tool";
-            const resultText =
-              typeof payload.result === "string"
-                ? payload.result
-                : payload.result != null
-                  ? JSON.stringify(payload.result)
-                  : "";
-            const resultLower = resultText.toLowerCase();
-            const mutationTool =
-              name === "create_note" || name === "update_note";
-            const mutationFailed =
-              mutationTool &&
-              (resultLower.includes("error:") ||
-                resultLower.includes("checkpointer") ||
-                resultLower.includes("mutation blocked") ||
-                resultLower.includes("rejected by user") ||
-                resultLower.includes("note creation failed") ||
-                resultLower.includes("note update failed"));
-            const mutationSucceeded =
-              mutationTool &&
-              /note (created|updated) successfully/i.test(resultText);
-
-            if (mutationFailed) {
+            const resultText = toolResultText(payload.result);
+            const outcome = classifyToolEnd(name, resultText);
+            if (outcome === "failed") {
               setToolEvents((current) =>
                 markToolStatus(current, name, "failed"),
               );
               setError(
-                resultLower.includes("checkpointer")
+                resultText.toLowerCase().includes("checkpointer")
                   ? "Agent note mutations unavailable (checkpointer). Try Chat, or create a note from Notes."
                   : `${resultText || "Mutation failed"}. Try Chat for a fast answer.`,
               );
-            } else if (mutationSucceeded) {
+            } else if (outcome === "mutation_success") {
               setToolEvents((current) =>
                 markToolStatus(current, name, "complete"),
               );
@@ -355,6 +350,8 @@ export function useAgentStream(
                 markToolStatus(current, name, "complete"),
               );
             }
+            parts = applySseFrame(parts, payload);
+            publish();
           }
           if (payload.type === "approval_required") {
             sawApproval = true;
@@ -390,6 +387,9 @@ export function useAgentStream(
             };
             writeStoredPending(pending);
             setPendingApproval(pending);
+            batch.flushNow();
+            parts = applySseFrame(parts, payload);
+            publish();
           }
           if (payload.type === "done") {
             sawDone = true;
@@ -439,6 +439,21 @@ export function useAgentStream(
                 : `${msg}. Try Chat for a fast answer.`,
             );
           }
+          if (
+            payload.type !== "token" &&
+            payload.type !== "tool_start" &&
+            payload.type !== "tool_end" &&
+            payload.type !== "approval_required" &&
+            payload.type !== "done" &&
+            payload.type !== "error"
+          ) {
+            batch.flushNow();
+            const nextParts = applySseFrame(parts, payload);
+            if (nextParts !== parts) {
+              parts = nextParts;
+              publish();
+            }
+          }
         }
         if (!sawToken && !sawDone && !sawApproval && !sawError) {
           setError(LLM_UNAVAILABLE_COPY);
@@ -465,6 +480,7 @@ export function useAgentStream(
           "Something went wrong. Please try again. Try Chat for a fast answer.",
         );
       } finally {
+        batch.flushNow();
         setIsStreaming(false);
       }
     },
@@ -508,20 +524,44 @@ export function useAgentStream(
         setToolEvents((current) => markToolStatus(current, tool, "failed"));
       }
       const answer = result.answer ?? (action === "reject" ? "Request rejected." : "");
-      if (answer) {
-        setMessages((current) => {
-          const next = [...current];
-          const last = next[next.length - 1];
-          if (last && last.role === "assistant" && last.content === "") {
-            next[next.length - 1] = { ...last, content: answer };
+      const nextStatus = action === "approve" ? "complete" : "failed";
+      setMessages((current) => {
+        const next = [...current];
+        let assistantIndex = -1;
+        for (let index = next.length - 1; index >= 0; index -= 1) {
+          if (next[index].role === "assistant") {
+            assistantIndex = index;
+            break;
+          }
+        }
+        if (assistantIndex >= 0) {
+          const last = next[assistantIndex];
+          const base = last.parts ?? [storedTextPart(last.id, last.content)];
+          const withTool = updateToolStatus(base, tool, nextStatus);
+          if (answer && last.content === "") {
+            next[assistantIndex] = {
+              ...last,
+              content: answer,
+              parts: appendToken(withTool, answer),
+            };
             return next;
           }
+          next[assistantIndex] = { ...last, parts: withTool };
+        }
+        if (answer && (assistantIndex < 0 || next[assistantIndex].content !== "")) {
+          const id = nextId();
           return [
             ...next,
-            { role: "assistant", content: answer, id: nextId() },
+            {
+              role: "assistant",
+              content: answer,
+              id,
+              parts: [storedTextPart(id, answer)],
+            },
           ];
-        });
-      }
+        }
+        return next;
+      });
       setPendingApproval(null);
       clearStoredPending(nextThread ?? threadIdRef.current);
     },

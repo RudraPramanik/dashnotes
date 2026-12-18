@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { use } from "react";
 
+import { readableReferences } from "@/lib/ai/references";
+import { storedTextPart } from "@/lib/ai/stream-parts";
 import type { ChatMessage } from "@/lib/hooks/ai/use-chat-stream";
 import { useChatStream } from "@/lib/hooks/ai/use-chat-stream";
 import { useMediaQuery } from "@/lib/hooks/use-media-query";
@@ -34,14 +36,25 @@ export default function ChatThreadPage({
   const belowLg = useMediaQuery("(max-width: 1023px)");
 
   const initialMessages = useMemo((): ChatMessage[] => {
-    return stored.map((message) => ({
-      id: message.id,
-      role:
+    return stored.map((message) => {
+      const role =
         message.role === "assistant" || message.role === "system"
           ? message.role
-          : "user",
-      content: message.content,
-    }));
+          : "user";
+      const content =
+        role === "assistant"
+          ? readableReferences(message.content, parseCitations(message.citations))
+          : message.content;
+      return {
+        id: message.id,
+        role,
+        content,
+        parts:
+          role === "assistant"
+            ? [storedTextPart(message.id, content)]
+            : undefined,
+      };
+    });
   }, [stored]);
 
   useEffect(() => {
